@@ -139,8 +139,8 @@ html,body{transition:background-color .6s,color .6s}
 <div class="bar bot"><span><span data-i18n="time"></span> <b id="clock">--:--</b></span><button id="tbtn" type="button" class="tbtn">&gt;_ terminal</button><button id="abtn" type="button" class="tbtn">admin</button><span id="foot"></span></div>
 <div id="adm" role="dialog" aria-label="Admin" hidden><div class="abox">
   <button id="aclose" class="tbtn" type="button">close</button>
-  <form id="alogin"><h2>admin</h2><input id="au" placeholder="username" autocomplete="username" aria-label="username"><input id="ap" type="password" placeholder="password" autocomplete="current-password" aria-label="password"><button class="tbtn" type="submit">log in</button><p id="amsg" aria-live="polite"></p></form>
-  <div id="vault" hidden><h2>presentations</h2><label class="tbtn">+ add files<input id="fup" type="file" multiple accept=".ppt,.pptx,.pdf,.key,.odp" hidden></label><ul id="flist"></ul><button id="alogout" class="tbtn" type="button">log out</button></div>
+  <form id="alogin"><h2>admin</h2><input id="au" type="email" placeholder="email" autocomplete="username" aria-label="email"><input id="ap" type="password" placeholder="password" autocomplete="current-password" aria-label="password"><button class="tbtn" type="submit">log in</button><p id="amsg" aria-live="polite"></p></form>
+  <div id="vault" hidden><h2>presentations</h2><label class="tbtn">+ add files<input id="fup" type="file" multiple accept=".ppt,.pptx,.pdf,.key,.odp" hidden></label><p id="vmsg" aria-live="polite" style="margin:0;color:var(--teal);font-size:14px;min-height:1.2em"></p><ul id="flist"></ul><button id="alogout" class="tbtn" type="button">log out</button></div>
 </div></div>
 <pre class="hud" id="hud" aria-hidden="true"></pre>
 <div id="term" role="dialog" aria-label="Terminal"><div id="tout" aria-live="polite"></div><label class="trow"><span>guest@txrzxn:~$</span><input id="tin" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="command"></label></div>
@@ -336,41 +336,66 @@ tin.addEventListener("keydown",e=>{
   else if(e.key==="ArrowDown"){hi=Math.min(hi+1,hist.length);tin.value=hist[hi]||""}
 });
 
-/* admin vault: files are encrypted in this browser's own storage */
-const ADM_HASH="5b71d194ac02884f96db2a752ff3b6335cd7c5af76681df9a1e683205337e861";
-const adm=$("adm"),aMsg=$("amsg"),enc=new TextEncoder();let vkey=null,vdb=null,fails=0,lockUntil=0;
-const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
-const sha=async s=>hex(await crypto.subtle.digest("SHA-256",enc.encode(s)));
-async function mkKey(pw){const m=await crypto.subtle.importKey("raw",enc.encode(pw),"PBKDF2",false,["deriveKey"]);return crypto.subtle.deriveKey({name:"PBKDF2",salt:enc.encode("txrzxn-vault-v1"),iterations:150000,hash:"SHA-256"},m,{name:"AES-GCM",length:256},false,["encrypt","decrypt"])}
-const openDB=()=>new Promise((res,rej)=>{const r=indexedDB.open("txrzxn-vault",1);r.onupgradeneeded=()=>r.result.createObjectStore("files",{keyPath:"id",autoIncrement:true});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-const store=m=>vdb.transaction("files",m).objectStore("files");
-const rq=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-async function listFiles(){
-  const all=await rq(store("readonly").getAll()),ul=$("flist");ul.textContent="";
-  if(!all.length){ul.textContent="No files yet. Add a presentation.";return}
-  all.sort((a,b)=>b.date-a.date).forEach(f=>{
-    const li=document.createElement("li"),n=document.createElement("span"),d=document.createElement("button"),x=document.createElement("button");
-    n.textContent=f.name+" ("+(f.size/1048576).toFixed(2)+" MB)";
-    d.type=x.type="button";d.className=x.className="tbtn";d.textContent="download";x.textContent="delete";
-    d.onclick=()=>dl(f.id);x.onclick=async()=>{await rq(store("readwrite").delete(f.id));listFiles()};
-    li.append(n,d,x);ul.appendChild(li);
-  });
+/* admin vault: files live in a private Supabase storage bucket */
+const SB_URL="https://fsqzpzufqxwsgkbgzmqd.supabase.co",SB_KEY="sb_publishable_M60A5hIUBNTy71reylLLXg_f1_4y4jt",BUCKET="presentations";
+const adm=$("adm"),aMsg=$("amsg"),vMsg=$("vmsg");let token=null,fails=0,lockUntil=0;
+const auth=()=>({apikey:SB_KEY,Authorization:"Bearer "+token});
+const shown=n=>n.replace(/^\d+_/,"");
+async function sbLogin(email,pw){
+  const r=await fetch(SB_URL+"/auth/v1/token?grant_type=password",{method:"POST",headers:{apikey:SB_KEY,"Content-Type":"application/json"},body:JSON.stringify({email:email,password:pw})});
+  if(!r.ok)throw new Error("login");
+  return (await r.json()).access_token;
 }
-async function dl(id){
-  const f=await rq(store("readonly").get(id));
-  const buf=await crypto.subtle.decrypt({name:"AES-GCM",iv:f.iv},vkey,f.data);
-  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([buf],{type:f.type}));a.download=f.name;a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+async function listFiles(){
+  const ul=$("flist");ul.textContent="Loading...";
+  try{
+    const r=await fetch(SB_URL+"/storage/v1/object/list/"+BUCKET,{method:"POST",headers:Object.assign({"Content-Type":"application/json"},auth()),body:JSON.stringify({prefix:"",limit:200,offset:0,sortBy:{column:"created_at",order:"desc"}})});
+    if(!r.ok)throw new Error("list");
+    const all=(await r.json()).filter(f=>f.id);
+    ul.textContent="";
+    if(!all.length){ul.textContent="No files yet. Add a presentation.";return}
+    all.forEach(f=>{
+      const li=document.createElement("li"),n=document.createElement("span"),d=document.createElement("button"),x=document.createElement("button");
+      const mb=f.metadata&&f.metadata.size?" ("+(f.metadata.size/1048576).toFixed(2)+" MB)":"";
+      n.textContent=shown(f.name)+mb;
+      d.type=x.type="button";d.className=x.className="tbtn";d.textContent="download";x.textContent="delete";
+      d.onclick=()=>dl(f.name);
+      x.onclick=async()=>{
+        if(!confirm("Delete "+shown(f.name)+"?"))return;
+        try{const r2=await fetch(SB_URL+"/storage/v1/object/"+BUCKET+"/"+encodeURIComponent(f.name),{method:"DELETE",headers:auth()});vMsg.textContent=r2.ok?"Deleted.":"Delete failed ("+r2.status+").";}catch(e){vMsg.textContent="Delete failed. Check your connection."}
+        listFiles();
+      };
+      li.append(n,d,x);ul.appendChild(li);
+    });
+  }catch(e){ul.textContent="Could not load files. Log out and back in, or check your connection."}
+}
+async function dl(name){
+  vMsg.textContent="Downloading...";
+  try{
+    const r=await fetch(SB_URL+"/storage/v1/object/authenticated/"+BUCKET+"/"+encodeURIComponent(name),{headers:auth()});
+    if(!r.ok)throw new Error("dl");
+    const b=await r.blob(),a=document.createElement("a");
+    a.href=URL.createObjectURL(b);a.download=shown(name);a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),4000);vMsg.textContent="";
+  }catch(e){vMsg.textContent="Download failed."}
 }
 $("fup").addEventListener("change",async e=>{
-  for(const f of e.target.files){
-    const iv=crypto.getRandomValues(new Uint8Array(12));
-    const data=await crypto.subtle.encrypt({name:"AES-GCM",iv},vkey,await f.arrayBuffer());
-    await rq(store("readwrite").add({name:f.name,size:f.size,type:f.type,date:Date.now(),iv,data}));
+  const files=[...e.target.files];e.target.value="";
+  for(const f of files){
+    if(f.size>50*1024*1024){vMsg.textContent=f.name+" is over 50 MB (the free plan limit).";continue}
+    vMsg.textContent="Uploading "+f.name+"...";
+    const key=Date.now()+"_"+f.name.replace(/[^A-Za-z0-9._-]+/g,"_");
+    try{
+      const r=await fetch(SB_URL+"/storage/v1/object/"+BUCKET+"/"+encodeURIComponent(key),{method:"POST",headers:Object.assign({"Content-Type":f.type||"application/octet-stream","x-upsert":"false"},auth()),body:f});
+      vMsg.textContent=r.ok?"Uploaded "+f.name+".":"Upload failed ("+r.status+").";
+    }catch(err){vMsg.textContent="Upload failed. Check your connection."}
   }
-  e.target.value="";listFiles();
+  listFiles();
 });
-function lock(){vkey=null;vdb=null;$("vault").hidden=true;$("alogin").hidden=false;$("flist").textContent=""}
+function lock(){
+  if(token){fetch(SB_URL+"/auth/v1/logout",{method:"POST",headers:auth()}).catch(()=>{})}
+  token=null;$("vault").hidden=true;$("alogin").hidden=false;$("flist").textContent="";vMsg.textContent="";
+}
 function closeAdm(){adm.hidden=true;lock()}
 $("abtn").addEventListener("click",()=>{adm.hidden=false;$("au").focus()});
 $("aclose").addEventListener("click",closeAdm);$("alogout").addEventListener("click",lock);
@@ -378,11 +403,16 @@ adm.addEventListener("pointerdown",e=>{if(e.target===adm)closeAdm()});
 addEventListener("keydown",e=>{if(e.key==="Escape"&&!adm.hidden)closeAdm()});
 $("alogin").addEventListener("submit",async e=>{
   e.preventDefault();
-  if(!(window.crypto&&crypto.subtle)){aMsg.textContent="The vault needs a secure connection (https). Open https://txrzxn.com once HTTPS is on.";return}
   if(Date.now()<lockUntil){aMsg.textContent="Too many tries. Wait a bit.";return}
-  const u=$("au").value.trim(),p=$("ap").value;
-  if(await sha(u+":"+p)!==ADM_HASH){if(++fails>=5){lockUntil=Date.now()+30000;fails=0}aMsg.textContent="Wrong username or password.";return}
-  try{vkey=await mkKey(p);vdb=await openDB()}catch(err){aMsg.textContent="Your browser blocked storage.";return}
+  const email=$("au").value.trim(),pw=$("ap").value;
+  aMsg.textContent="Logging in...";
+  try{token=await sbLogin(email,pw)}
+  catch(err){
+    token=null;
+    if(err.message==="login"){if(++fails>=5){lockUntil=Date.now()+30000;fails=0}aMsg.textContent="Wrong email or password."}
+    else aMsg.textContent="Could not reach the server. Check your connection.";
+    return;
+  }
   fails=0;$("ap").value="";aMsg.textContent="";$("alogin").hidden=true;$("vault").hidden=false;listFiles();
 });
 
