@@ -387,7 +387,7 @@ $("fup").addEventListener("change",async e=>{
     const key=Date.now()+"_"+f.name.replace(/[^A-Za-z0-9._-]+/g,"_");
     try{
       const r=await fetch(SB_URL+"/storage/v1/object/"+BUCKET+"/"+encodeURIComponent(key),{method:"POST",headers:Object.assign({"Content-Type":f.type||"application/octet-stream","x-upsert":"false"},auth()),body:f});
-      vMsg.textContent=r.ok?"Uploaded "+f.name+".":"Upload failed ("+r.status+").";
+      if(r.ok)vMsg.textContent="Uploaded "+f.name+".";else{let m="";try{m=(await r.json()).message||""}catch(x){}vMsg.textContent="Upload failed ("+r.status+")"+(m?": "+m:".")}
     }catch(err){vMsg.textContent="Upload failed. Check your connection."}
   }
   listFiles();
