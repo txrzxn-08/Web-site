@@ -22,8 +22,12 @@ export class I18n {
   ready() {
     console.log('[i18n] ready() called');
     // Load saved language
-    const saved = localStorage.getItem('txrzxn_lang');
-    if (saved && T[saved]) this.lang = saved;
+    try {
+      const saved = localStorage.getItem('txrzxn_lang');
+      if (saved && T[saved]) this.lang = saved;
+    } catch (e) {
+      console.warn('[i18n] localStorage unavailable:', e);
+    }
 
     this.t = T[this.lang];
     this.startTyping();
@@ -75,12 +79,21 @@ export class I18n {
       if (t[key]) el.textContent = t[key];
     });
 
-    // Update aria-pressed for existing buttons
-    $$('#langs button').forEach(btn => {
-      btn.setAttribute('aria-pressed', btn.dataset.l === this.lang);
-    });
+    // Language buttons - populate and update
     const langsEl = $('#langs');
-    if (langsEl) langsEl.setAttribute('aria-label', t.lang);
+    if (langsEl) {
+      if (!langsEl.querySelector('button')) {
+        const html = Object.keys(T).map(k =>
+          `<button type="button" data-l="${k}" lang="${k}">${T[k].n}</button>`
+        ).join('');
+        langsEl.innerHTML = html;
+      }
+      // Update aria-pressed
+      $$('#langs button').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.dataset.l === this.lang);
+      });
+      langsEl.setAttribute('aria-label', t.lang);
+    }
 
     // Footer (defensive)
     const footEl = $('foot');
@@ -114,7 +127,11 @@ export class I18n {
     if (!T[lang] || lang === this.lang) return;
     this.lang = lang;
     this.t = T[lang];
-    localStorage.setItem('txrzxn_lang', lang);
+    try {
+      localStorage.setItem('txrzxn_lang', lang);
+    } catch (e) {
+      console.warn('[i18n] localStorage unavailable:', e);
+    }
     this.apply();
     this.startTyping(); // Restart typing animation with new language
   }
