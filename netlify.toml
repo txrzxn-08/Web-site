@@ -1,0 +1,65 @@
+# txrzxn.site — Netlify Configuration
+# Deploy edge functions for secure admin operations
+
+[build]
+  publish = "."
+  command = "echo 'Static site - no build needed'"
+
+[[edge_functions]]
+  path = "/api/auth/login"
+  function = "auth-login"
+
+[[edge_functions]]
+  path = "/api/auth/logout"
+  function = "auth-logout"
+
+[[edge_functions]]
+  path = "/api/files/list"
+  function = "files-list"
+
+[[edge_functions]]
+  path = "/api/files/upload"
+  function = "files-upload"
+
+[[edge_functions]]
+  path = "/api/files/download"
+  function = "files-download"
+
+[[edge_functions]]
+  path = "/api/files/delete"
+  function = "files-delete"
+
+# Edge functions directory
+[functions]
+  directory = "functions"
+  node_bundler = "esbuild"
+
+# Headers for security and caching
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+
+[[headers]]
+  for = "/js/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/css/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/manifest.json"
+  [headers.values]
+    Cache-Control = "public, max-age=86400"
+
+# Redirects for clean URLs
+[[redirects]]
+  from = "/api/*"
+  to = "/api/:splat"
+  status = 200
